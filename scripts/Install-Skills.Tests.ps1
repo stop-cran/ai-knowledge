@@ -95,6 +95,16 @@ try {
     $run = Invoke-Installer ($common + @('-Skill', 'nope'))
     Assert ($run.ExitCode -ne 0 -and $run.Output -match 'Unknown skill') 'unknown skill names fail'
 
+    $aliasHome = Join-Path $root 'alias-home'
+    New-Item -ItemType Directory -Path $aliasHome | Out-Null
+    $aliasDest = Join-Path $aliasHome 'skills'
+    New-Item -ItemType Junction -Path $aliasDest -Value $sources | Out-Null
+    $run = Invoke-Installer @('-SourceRoot', $sources, '-Destination', $aliasDest)
+    Assert ($run.ExitCode -ne 0 -and $run.Output -match 'overlaps') 'destination linked to the source is refused'
+    Assert ((Test-Path (Join-Path $alpha 'SKILL.md')) -and (Test-Path (Join-Path $beta 'reference\note.txt'))) 'refusal keeps the source intact'
+    $run = Invoke-Installer @('-SourceRoot', $sources, '-Destination', (Join-Path $sources 'nested'))
+    Assert ($run.ExitCode -ne 0 -and $run.Output -match 'overlaps') 'destination inside the source is refused'
+
     $run = Invoke-Installer @('-Destination', (Join-Path $root 'default'), '-WhatIf')
     Assert ($run.ExitCode -eq 0 -and $run.Output -match 'skill-methodology' -and
         -not (Test-Path (Join-Path $root 'default'))) 'default source is this checkout'

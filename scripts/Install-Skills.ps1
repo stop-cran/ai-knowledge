@@ -67,6 +67,35 @@ function Get-LinkTarget($Item) {
     return Get-NormalizedPath $target
 }
 
+function Resolve-RealPath([string]$Path) {
+    # Follows junctions and symlinks in every component, so aliases of one directory compare equal.
+    $full = Get-NormalizedPath $Path
+    for ($depth = 0; $depth -lt 32; $depth++) {
+        $parts = $full.Split('\')
+        $prefix = $parts[0]
+        $changed = $false
+        for ($i = 1; $i -lt $parts.Length; $i++) {
+            $prefix = $prefix + '\' + $parts[$i]
+            $item = Get-Item -LiteralPath $prefix -Force -ErrorAction SilentlyContinue
+            if (-not $item) { return $full }
+            if (Test-ReparsePoint $item) {
+                $target = Get-LinkTarget $item
+                if (-not $target) { return $full }
+                $rest = if ($i + 1 -lt $parts.Length) { ($parts[($i + 1)..($parts.Length - 1)] | Where-Object { $_ }) -join '\' } else { '' }
+                $full = if ($rest) { Get-NormalizedPath (Join-Path $target $rest) } else { $target }
+                $changed = $true
+                break
+            }
+        }
+        if (-not $changed) { return $full }
+    }
+    throw "Too many nested links while resolving $Path"
+}
+
+function Test-SameOrInside([string]$Inner, [string]$Outer) {
+    return ($Inner -ieq $Outer) -or $Inner.StartsWith($Outer + '\', [StringComparison]::OrdinalIgnoreCase)
+}
+
 function Get-Sha256([string]$Path) {
     # Get-FileHash in Windows PowerShell 5.1 does nothing under -WhatIf.
     $sha = [Security.Cryptography.SHA256]::Create()
@@ -105,6 +134,12 @@ $Destination = Get-NormalizedPath $Destination
 
 if (-not (Test-Path -LiteralPath $SourceRoot -PathType Container)) {
     throw "Skill source directory not found: $SourceRoot"
+}
+
+$realSource = Resolve-RealPath $SourceRoot
+$realDestination = Resolve-RealPath $Destination
+if ((Test-SameOrInside $realDestination $realSource) -or (Test-SameOrInside $realSource $realDestination)) {
+    throw "Destination $Destination resolves to $realDestination, which overlaps the skill source $realSource. Remove that link first; per-skill links are created inside a real directory."
 }
 
 $available = @(Get-ChildItem -LiteralPath $SourceRoot -Directory |
@@ -162,6 +197,10 @@ $results = @(foreach ($name in $Skill) {
         $nested = @(Get-ChildItem -LiteralPath $link -Recurse -Force | Where-Object { Test-ReparsePoint $_ })
         if ($nested.Count) {
             New-Result $name 'Conflict' "plain copy contains links; resolve manually: $link"
+            continue
+        }
+        if ((Resolve-RealPath $link) -ieq (Resolve-RealPath $source)) {
+            New-Result $name 'Conflict' "$link is the source itself through another link; resolve manually"
             continue
         }
         $differences = Get-ContentDifference $source $link

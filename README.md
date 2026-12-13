@@ -20,10 +20,12 @@ Windows, link them into the user-level skills directory (`~\.copilot\skills`):
 ```
 
 The script creates directory junctions (no administrator rights or Developer Mode), so
-`git pull` updates installed skills in place. Rerunning it is safe: existing links to
-this checkout are left alone, a plain copy is replaced only if its files are identical,
-a link elsewhere is repointed only with `-Force`, and any differing copy is reported
-and left untouched (exit code 1). Copilot reads skills when a session starts: open a
+`git pull` updates installed skills in place. Rerunning it is a no-op for links already
+pointing at this checkout. A plain copy is replaced only if its files are identical; a
+link elsewhere is repointed only with `-Force`. Differing copies, links elsewhere
+(without `-Force`) and files in the way are reported as conflicts, left untouched, and
+make the script exit with code 1. It refuses to run when the destination is itself a
+link into this checkout. Copilot reads skills when a session starts: open a
 **new** session afterwards; a session that was already running reports "Skill not
 found". Check the installer with
 `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Install-Skills.Tests.ps1`.
