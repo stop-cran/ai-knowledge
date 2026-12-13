@@ -1,8 +1,49 @@
-# book-skills
+# ai-knowledge
 
-General-purpose [Copilot CLI](https://github.com/github/copilot-cli) skills for preparing
-book text, consulting edition-specific sources, and producing chaptered, metadata-tagged
-MP3 audiobooks via Azure neural TTS.
+AI knowledge artifacts: general-purpose [Copilot](https://github.com/github/copilot-cli)
+skills and the methodology behind them. Formerly `book-skills`; the book skills below
+are unchanged.
+
+The book skills prepare book text, consult edition-specific sources, and produce
+chaptered, metadata-tagged MP3 audiobooks via Azure neural TTS. `skill-methodology`
+helps write, revise and review skills of any kind.
+
+## Install
+
+Skills live in `.github\skills`. To make them available in every Copilot session on
+Windows, link them into the user-level skills directory (`~\.copilot\skills`):
+
+```powershell
+.\scripts\Install-Skills.ps1 -WhatIf          # preview
+.\scripts\Install-Skills.ps1                  # all skills
+.\scripts\Install-Skills.ps1 -Skill skill-methodology
+```
+
+The script creates directory junctions (no administrator rights or Developer Mode), so
+`git pull` updates installed skills in place. Rerunning it is safe: existing links to
+this checkout are left alone, a plain copy is replaced only if its files are identical,
+a link elsewhere is repointed only with `-Force`, and any differing copy is reported
+and left untouched (exit code 1). Copilot reads skills when a session starts: open a
+**new** session afterwards; a session that was already running reports "Skill not
+found". Check the installer with
+`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Install-Skills.Tests.ps1`.
+
+To remove a skill, delete its link only: `[IO.Directory]::Delete("$HOME\.copilot\skills\<name>")`
+(`Remove-Item -Recurse` on a junction can delete the checkout's files).
+
+## Skill methodology
+
+- **[`skill-methodology`](.github/skills/skill-methodology/SKILL.md)** — write a skill,
+  revise it from run feedback, or organize a proportionate independent review.
+- [`skill-lessons.md`](skill-lessons.md) — the decision journal for skills, in Russian.
+- [`methodology/`](methodology/corpus/analysis.md) — the frozen archive of findings,
+  trials and reviews the skill was derived from; not needed to use it.
+
+These moved here from a private repository at commit `d70c626` without their Git
+history: that history is shared with a skill that stays private. Links to
+`romanko-ms/ai-knowledge` in the journal and archive point to that private archive.
+
+## Book skills
 
 The PDF and audiobook skills were extracted from a real, complete project: producing a ~6.5-hour
 Russian-language audiobook of Vladimir Propp's *Морфология волшебной сказки* (Morphology of
@@ -14,7 +55,7 @@ and listening checks, not merely a changed language flag.
 The source-consultation skill grew from edition-specific Hegel reviews and a separate
 retrieval workbench; it does not treat the audiobook workflow as its source evidence.
 
-## Skills
+### Skills
 
 - **[`source-consultation`](.github/skills/source-consultation/SKILL.md)** — discover
   and inspect edition-specific evidence, compare earlier/later passages, and preserve
@@ -43,7 +84,7 @@ retrieval workbench; it does not treat the audiobook workflow as its source evid
   narration plans, passage-selected listening previews, approval records and complete
   album verification without changing the renderer's cache identity.
 
-## Typical workflow
+### Typical workflow
 
 1. Run `pdf-to-markdown` on the source PDF to get validated `.md` files in a `text/` folder
    (for a born-digital HTML/e-text source, see that skill's "Born-digital sources" section —
@@ -64,9 +105,10 @@ retrieval workbench; it does not treat the audiobook workflow as its source evid
    `workflow.py verify` to check the exact album, tags, duration and full decoding.
    Mechanical verification never certifies human listening.
 
-## Agent discovery
+### Agent discovery
 
-In Copilot CLI, `/add-dir <book-skills-checkout>` loads the trusted `.github` skills;
+Besides the user-level install above, opening a session in this checkout, or
+`/add-dir <ai-knowledge-checkout>` in Copilot CLI, loads the trusted `.github` skills;
 use `/skills` to inspect availability. Referencing this README alone does not install
 a skill. For other agents, follow the linked `SKILL.md` explicitly.
 
@@ -74,7 +116,7 @@ For source consultation, a book can keep an ignored `.source-workbench.local.jso
 
 ```json
 {
-  "book_skills_root": "C:\\checkouts\\book-skills",
+  "book_skills_root": "C:\\checkouts\\ai-knowledge",
   "workbench_root": "C:\\checkouts\\source-workbench",
   "config": "C:\\checkouts\\source-workbench\\workbench.local.toml"
 }
@@ -83,6 +125,8 @@ For source consultation, a book can keep an ignored `.source-workbench.local.jso
 These are placeholders; supply inspected absolute paths, not credentials. This routing
 note is read by the agent, not passed to the CLI. If unavailable, supply
 `BOOK_SKILLS_ROOT`, `SOURCE_WORKBENCH_ROOT` and `SOURCE_WORKBENCH_CONFIG` explicitly.
+`book_skills_root` and `BOOK_SKILLS_ROOT` keep their names after the rename and point
+to this checkout.
 The runtime repository may require separate access; a public skill does not grant it.
 Keep source-containing evidence in an ignored/private consultation directory.
 
