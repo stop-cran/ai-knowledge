@@ -1,6 +1,6 @@
 """Offline tests for validate_text_quality.py.
 
-Run from the book-skills root (no network, no paid services):
+Run from the ai-knowledge root (no network, no paid services):
 
     python -B -m unittest discover -s .github/skills/pdf-to-markdown/reference -p "test_*.py"
 
@@ -28,7 +28,7 @@ HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "validate_text_quality.py"
 SKILL_DIR = HERE.parent
 SKILL_MD = SKILL_DIR / "SKILL.md"
-# The book-skills checkout this file sits in (<checkout>/.github/skills/<skill>/reference),
+# The ai-knowledge checkout this file sits in (<checkout>/.github/skills/<skill>/reference),
 # taken without resolving links so a linked skills folder still maps to its checkout.
 CHECKOUT = Path(__file__).absolute().parents[4]
 if not (CHECKOUT / ".github" / "skills").is_dir():

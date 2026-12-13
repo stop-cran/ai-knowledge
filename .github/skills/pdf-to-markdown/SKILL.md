@@ -209,12 +209,12 @@ spot-check is not the same as passing all four.
 
 ### 4. Validate the result
 
-Run the shared `reference/validate_text_quality.py` straight from your one book-skills
+Run the shared `reference/validate_text_quality.py` straight from your one ai-knowledge
 checkout, naming the book directory — nothing is copied into the book and no skill file is
 edited per book:
 
 ```
-python -B <book-skills>/.github/skills/pdf-to-markdown/reference/validate_text_quality.py BOOK_DIR
+python -B <ai-knowledge>/.github/skills/pdf-to-markdown/reference/validate_text_quality.py BOOK_DIR
 ```
 
 `BOOK_DIR` holds the extracted sections as `text/*.md` (every regular `*.md` file directly in
@@ -244,12 +244,12 @@ command:
   tolerated.
 
 The run is read-only: it changes nothing in the book and writes nothing into the
-book-skills checkout. Keep the `-B`: it stops Python from caching bytecode (`__pycache__`)
+ai-knowledge checkout. Keep the `-B`: it stops Python from caching bytecode (`__pycache__`)
 for every module it imports, including ones it imports at startup — without it, an
-interpreter whose virtual environment lives inside the checkout (`<book-skills>/.venv`)
+interpreter whose virtual environment lives inside the checkout (`<ai-knowledge>/.venv`)
 writes `.pyc` files there. The character checks need only Python 3.11+; the spell-check
 engines are `pymorphy3` + `pymorphy3-dicts-ru` (`ru`) and `pyspellchecker` (`en`):
-`python -m pip install -r <book-skills>/.github/skills/pdf-to-markdown/reference/requirements.txt`.
+`python -m pip install -r <ai-knowledge>/.github/skills/pdf-to-markdown/reference/requirements.txt`.
 
 **Exit code** — the thing an automation/CI step should key off, not the presence of output:
 
@@ -303,7 +303,7 @@ UTF-8, or an internal error is now 2 instead of 1 or a traceback; a text with no
 spell-check still exits 0 as before. Prefer the shared command — copies drift and never
 receive fixes.
 
-**Tests.** From the book-skills root, offline:
+**Tests.** From the ai-knowledge root, offline:
 `python -B -m unittest discover -s .github/skills/pdf-to-markdown/reference -p "test_*.py"`.
 Spell-check tests need the engines above; without them they are skipped with the reason and
 `test_spell_engines_installed` fails, so a run without engines never reports OK.
@@ -406,7 +406,7 @@ preserved rather than swallowed.
 and one section, `my-book/text/01-glava-1.md`, whose single line has a deliberate
 zero-width space hidden inside "было" and a deliberate typo ("радасти" for "радости") —
 `Всё бы<U+200B>ло хорошо, и все жили в радасти.` Running
-`python -B <book-skills>/.github/skills/pdf-to-markdown/reference/validate_text_quality.py my-book`
+`python -B <ai-knowledge>/.github/skills/pdf-to-markdown/reference/validate_text_quality.py my-book`
 prints exactly (the `Book:` line shows the absolute path of `my-book`):
 
 <!-- validator-example: before -->
@@ -626,7 +626,7 @@ can still tell what's fixed vs. still-known-limited, without needing repo commit
 
 ### Feedback
 
-This is a small, personal skill repository (`stop-cran/book-skills`), not a maintained
+This is a small, personal skill repository (`stop-cran/ai-knowledge`), not a maintained
 product with an SLA. If you copy these mechanisms into a project and hit a real bug, or
 generalize a book-specific fix that looks broadly reusable, open an issue or PR there.
 **If you're an agent applying this skill, offer to file it upstream** (or add a bullet here

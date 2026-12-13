@@ -96,7 +96,8 @@ Python sources in `reference` use LF line endings, which also participate in ren
 freezing a plan. Retain the exact renderer sources with completed runs if later formatting changes would invalidate verification;
 do not rewrite a plan or approval receipt to disguise a renderer change.
 
-Keep one checkout of `stop-cran/book-skills`; set `BOOK_SKILLS_ROOT` to its location.
+Keep one checkout of `stop-cran/ai-knowledge` (formerly `book-skills`); set `BOOK_SKILLS_ROOT`
+to its location. The variable keeps its original name.
 Python 3.11 or newer is required. Dependencies are declared once in `reference/requirements.txt`. If a command
 fails for a missing dependency, install from that file. `imageio-ffmpeg` supplies ffmpeg;
 no system ffmpeg installation is necessary. Azure authentication uses `az login`
@@ -469,7 +470,7 @@ Each revision must add a rule grounded in an observed failure/user contract, rem
 unused rule, or regroup contradictory/duplicated rules. Review that grounding, the
 worked example, and the configuration/code contract together; do not merely chase a score.
 
-For a grounded defect, open an issue/PR at https://github.com/stop-cran/book-skills/issues
+For a grounded defect, open an issue/PR at https://github.com/stop-cran/ai-knowledge/issues
 or use `feedback-loop` if available. Offer an **opt-in** report when the user corrects
 output, a rule wrongly blocks valid work, conflicting sources need manual resolution,
 or the user supplies a missing precedent. Offer at most once per session unless a

@@ -1,6 +1,6 @@
 """Text-quality validation for a book's per-section Markdown files (text/*.md).
 
-Read-only: it reports and never modifies the book or the book-skills checkout. For
+Read-only: it reports and never modifies the book or the ai-knowledge checkout. For
 every readable file it runs three checks:
 
 1. Invisible characters (the INVISIBLE_CHARS table) and control characters (Unicode
@@ -12,9 +12,9 @@ every readable file it runs three checks:
    pyspellchecker for en. Words on the book's allowlist are skipped, ignoring case
    (Unicode casefold).
 
-Recommended use -- one shared book-skills checkout, settings kept with the book:
+Recommended use -- one shared ai-knowledge checkout, settings kept with the book:
 
-    python -B <book-skills>/.github/skills/pdf-to-markdown/reference/validate_text_quality.py BOOK_DIR
+    python -B <ai-knowledge>/.github/skills/pdf-to-markdown/reference/validate_text_quality.py BOOK_DIR
 
 (-B stops Python itself from caching bytecode, including for modules it imports at
 startup, so nothing is written even when the interpreter's environment lives inside

@@ -40,7 +40,7 @@ printed witness. Intermediaries remain intermediaries.
 ## Discover the tool without guessing the machine
 
 Read the book's instructions first; its attribution policy remains authoritative for
-manuscript work. Keep one checkout each of `book-skills` and `source-workbench`.
+manuscript work. Keep one checkout each of `ai-knowledge` (formerly `book-skills`) and `source-workbench`.
 The workbench is an optional, access-controlled dependency, not code to copy here.
 
 A book can keep an **ignored** `.source-workbench.local.json` with three absolute paths:
@@ -51,7 +51,7 @@ Otherwise use explicitly supplied `BOOK_SKILLS_ROOT`, `SOURCE_WORKBENCH_ROOT` an
 ask for checkout/config paths rather than scanning the home directory or guessing an
 edition. Private-repository access is not implied by possession of this public skill.
 
-For Copilot CLI, `/add-dir <book-skills-checkout>` loads its trusted `.github` skills;
+For Copilot CLI, `/add-dir <ai-knowledge-checkout>` loads its trusted `.github` skills;
 inspect `/skills` to confirm availability. A link alone does not install a slash command.
 If the runtime cannot load a skill, read this file explicitly; do not claim it is loaded.
 
@@ -251,7 +251,7 @@ grounds the retained connection: this skill owns appropriateness, independent ju
 and repair of the practice; `source-workbench` owns executable mechanisms. The analogy
 is not itself evidence that a retrieved philosophical connection is correct.
 
-For workflow defects, use https://github.com/stop-cran/book-skills/issues; for runtime
+For workflow defects, use https://github.com/stop-cran/ai-knowledge/issues; for runtime
 defects use the workbench's private Issues if authorized, or a private user-approved
 handoff. Offer an opt-in feedback report when a user corrects the judgment, a rule
 wrongly refuses valid work, contradictory evidence needs manual resolution, or a user
