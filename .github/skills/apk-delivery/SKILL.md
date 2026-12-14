@@ -129,7 +129,8 @@ Not covered by the tests (they replace these functions): Windows Shell COM
 read-back copy into `%TEMP%`), `aapt2`/`apksigner` invocation, real Gradle and signing
 an unsigned build. The COM size polling, `aapt2` and `apksigner` paths were exercised
 once, before the review fixes, on the owner's phone (see `SL-041` in the journal); the
-read-back, `-Build` and signing have not been run for real. The phone listing shows
+MTP read-back of an existing file was exercised on that phone with the final script
+(`SL-046`). `-Build` and signing an unsigned build have not been run for real. The phone listing shows
 names without `.apk`.
 
 ## Report and feedback
