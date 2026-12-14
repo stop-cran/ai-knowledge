@@ -41,9 +41,11 @@ function Get-MtpTargetFolder($Candidate, [string]$Storage, [string]$Folder) {
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
     return $dir
 }
+$script:NoSize = $false
 function Get-MtpFolderEntries($TargetFolder) {
     # Real MTP listings show names without the extension.
-    return @(Get-ChildItem -LiteralPath $TargetFolder -File | ForEach-Object { [pscustomobject]@{ Name = $_.BaseName; Size = $_.Length } })
+    return @(Get-ChildItem -LiteralPath $TargetFolder -File | ForEach-Object {
+        [pscustomobject]@{ Name = $_.BaseName; Size = $(if ($script:NoSize) { $null } else { $_.Length }) } })
 }
 $script:CorruptCopy = $false
 function Copy-FileToMtp($TargetFolder, [string]$LocalPath, [string]$Name, [int]$TimeoutSec) {
@@ -54,7 +56,9 @@ function Copy-FileToMtp($TargetFolder, [string]$LocalPath, [string]$Name, [int]$
     if ($script:CorruptCopy) { $bytes = [IO.File]::ReadAllBytes($target); $bytes[0] = $bytes[0] -bxor 1; [IO.File]::WriteAllBytes($target, $bytes) }
     return $true
 }
-function Get-MtpFileSha256($TargetFolder, [string]$Name, [int64]$ExpectedSize, [int]$TimeoutSec) {
+$script:Unreadable = $false
+function Get-MtpFileSha256($TargetFolder, [string]$Name, [int64]$ExpectedSize, [string]$ExpectedHash, [int]$TimeoutSec) {
+    if ($script:Unreadable) { return $null }
     $file = Get-ChildItem -LiteralPath $TargetFolder -File | Where-Object { Test-NameTaken @($_.BaseName) $Name } | Select-Object -First 1
     if ($file) { return Get-FileSha256 $file.FullName }
     return $null
@@ -287,6 +291,14 @@ echo BUILD SUCCESSFUL
     Assert ($r.destination -eq "PHONE-A 1234\Internal storage\Download\demo-1.0-$sha2_7.apk") 'report names the destination'
     $r = Invoke-ApkDelivery @common
     Assert ($r.exitCode -eq 0 -and $r.status -eq 'already-present' -and ($r.notes -match 'read back')) 'same file on the phone is verified by read-back and reported as already present'
+    $script:Unreadable = $true
+    $r = Invoke-ApkDelivery @common
+    Assert ($r.exitCode -eq 4 -and $r.message -match 'could not be read back') 'an existing file that cannot be read back is exit 4, not 5'
+    $script:Unreadable = $false
+    $script:NoSize = $true
+    $r = Invoke-ApkDelivery @common
+    Assert ($r.exitCode -eq 0 -and $r.status -eq 'already-present') 'a phone that reports no size leaves the decision to the read-back'
+    $script:NoSize = $false
     $changed = [IO.File]::ReadAllBytes($delivered); $changed[0] = $changed[0] -bxor 1; [IO.File]::WriteAllBytes($delivered, $changed)
     $r = Invoke-ApkDelivery @common
     Assert ($r.exitCode -eq 5 -and $r.message -match 'SHA-256') 'same name and size but different content is exit 5, not already present'

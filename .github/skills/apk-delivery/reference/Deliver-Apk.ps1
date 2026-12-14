@@ -23,8 +23,8 @@ Steps, in order; each refusal exits with a distinct code and prints one JSON rep
      Nothing on the phone or in the master folder is overwritten or deleted.
 
 Exit codes: 0 delivered, already present, or planned (-DryRun); 1 unexpected error or failed
-build; 2 stale or dirty checkout; 3 choose a device; 4 device not ready, copy timed out or read
-back different; 5 a different file with that name exists; 6 config, package or signature
+build; 2 stale or dirty checkout; 3 choose a device; 4 device not ready, copy timed out, phone file unreadable,
+or a fresh copy read back different; 5 a different file with that name exists; 6 config, package or signature
 problem; 7 no APK bound to the commit; 8 invalid combination of parameters.
 
 .PARAMETER RepoPath
@@ -400,7 +400,7 @@ function Get-MtpTargetFolder($Candidate, [string]$Storage, [string]$Folder) {
 function Get-MtpFolderEntries($TargetFolder) {
     return @(@($TargetFolder.Items()) | ForEach-Object {
         $size = $_.ExtendedProperty('System.Size'); if ($null -eq $size) { $size = $_.Size }
-        [pscustomobject]@{ Name = $_.Name; Size = [int64]$size } })
+        [pscustomobject]@{ Name = $_.Name; Size = $(if ($null -eq $size -or "$size" -eq '') { $null } else { [int64]$size }) } })
 }
 
 function Copy-FileToMtp($TargetFolder, [string]$LocalPath, [string]$Name, [int]$TimeoutSec) {
@@ -420,9 +420,10 @@ function Copy-FileToMtp($TargetFolder, [string]$LocalPath, [string]$Name, [int]$
     Stop-Delivery 4 "Copy of $Name did not reach a stable $expected bytes within $TimeoutSec s. A partial '$Name' may now be on the phone: ask the owner to check or delete it (this script never deletes). Check the phone is unlocked and in File transfer mode."
 }
 
-function Get-MtpFileSha256($TargetFolder, [string]$Name, [int64]$ExpectedSize, [int]$TimeoutSec) {
+function Get-MtpFileSha256($TargetFolder, [string]$Name, [int64]$ExpectedSize, [string]$ExpectedHash, [int]$TimeoutSec) {
     # Copies the phone file back into an empty temp folder and hashes it: the phone's reported size
-    # alone cannot show that the data has landed. Returns $null if the read-back does not complete.
+    # alone cannot show that the data has landed. Keeps hashing until it equals $ExpectedHash or the
+    # deadline passes; returns the last hash, or $null if the file could never be read.
     $item = @($TargetFolder.Items()) | Where-Object { Test-NameTaken @($_.Name) $Name } | Select-Object -First 1
     if (-not $item) { return $null }
     $dir = Join-Path ([IO.Path]::GetTempPath()) ("apk-delivery-readback-" + [guid]::NewGuid().ToString('N'))
@@ -430,13 +431,15 @@ function Get-MtpFileSha256($TargetFolder, [string]$Name, [int64]$ExpectedSize, [
     try {
         (New-Object -ComObject Shell.Application).NameSpace($dir).CopyHere($item, 1028)
         $deadline = (Get-Date).AddSeconds($TimeoutSec)
+        $last = $null
         while ((Get-Date) -lt $deadline) {
             Start-Sleep -Milliseconds 750
             $file = Get-ChildItem -LiteralPath $dir -File | Select-Object -First 1
             if (-not $file -or $file.Length -lt $ExpectedSize) { continue }
-            try { return Get-FileSha256 $file.FullName } catch [IO.IOException] { continue }
+            try { $last = Get-FileSha256 $file.FullName } catch [IO.IOException] { continue }
+            if ($last -eq $ExpectedHash) { return $last }
         }
-        return $null
+        return $last
     }
     finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
 }
@@ -565,7 +568,7 @@ function Invoke-ApkDelivery {
                 $report.destination = "$($candidate.Name)\$storage\$folder\$name"
                 $existing = @(Get-MtpFolderEntries $targetFolder | Where-Object { Test-NameTaken @($_.Name) $name })
                 $expectedSize = if (Test-Path -LiteralPath $master.Path) { (Get-Item -LiteralPath $master.Path).Length } else { (Get-Item -LiteralPath $source).Length }
-                if ($existing.Count -gt 1 -or ($existing.Count -eq 1 -and $existing[0].Size -ne $expectedSize)) {
+                if ($existing.Count -gt 1 -or ($existing.Count -eq 1 -and $null -ne $existing[0].Size -and $existing[0].Size -ne $expectedSize)) {
                     Stop-Delivery 5 "$name already exists in $storage\$folder on '$($candidate.Name)' with size $(@($existing | ForEach-Object Size) -join '/') instead of $expectedSize (partial copy?). It is never overwritten or deleted: ask the owner to check it, or use -Suffix for a deliberate new name."
                 }
                 $copied = $false
@@ -574,10 +577,11 @@ function Invoke-ApkDelivery {
                     else { Copy-FileToMtp $targetFolder $master.Path $name $CopyTimeoutSec | Out-Null; $copied = $true }
                 }
                 if ($targetFolder) {
-                    $phoneHash = Get-MtpFileSha256 $targetFolder $name $expectedSize $CopyTimeoutSec
+                    $phoneHash = Get-MtpFileSha256 $targetFolder $name $expectedSize $master.Sha256 $CopyTimeoutSec
                     if ($phoneHash -ne $master.Sha256) {
                         $what = if ($null -eq $phoneHash) { 'could not be read back' } else { "has SHA-256 $phoneHash" }
-                        $code = if ($copied) { 4 } else { 5 }
+                        # Unreadable is a device problem (4), never grounds for deleting a possibly good file.
+                        $code = if ($copied -or $null -eq $phoneHash) { 4 } else { 5 }
                         Stop-Delivery $code "$name on the phone $what, not the master's $($master.Sha256) (incomplete or different file). It is never overwritten or deleted: ask the owner to check it, or use -Suffix for a deliberate new name."
                     }
                     $report.notes += "phone copy read back; SHA-256 matches the master"

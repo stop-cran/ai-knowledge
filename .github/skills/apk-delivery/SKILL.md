@@ -59,8 +59,8 @@ report what you did differently and why.
 | 1 | Unexpected error or failed build | Report the message; do not retry blindly. |
 | 2 | Checkout dirty, stale, ahead of origin, or `-Pull` on another branch | Commit/stash/checkout is the owner's call; `-Pull` only fast-forwards. Never weaken the check. |
 | 3 | No saved phone, or it matches nothing | Show the owner the candidate names from the message, ask once, rerun with `-Device '<exact name>'`; that saves the record. |
-| 4 | No MTP device, locked, wrong USB mode, storage/folder not found, copy timed out, or the copy read back different | Follow the message: connect, unlock and choose **File transfer**; or set `device.storage`/`device.folder`. After a timeout or a bad read-back, an incomplete file may be on the phone: ask the owner to check it before rerunning. |
-| 5 | A different file under that name on the phone (other size or SHA-256) or in the master folder, or an orphan provenance sidecar | Tell the owner; they may delete the phone file, or you rerun with `-Suffix -2` (or similar). |
+| 4 | No MTP device, locked, wrong USB mode, storage/folder not found, copy timed out, or the phone file could not be read back or read back different after a copy | Follow the message: connect, unlock and choose **File transfer**; or set `device.storage`/`device.folder`. After a timeout or a bad read-back, an incomplete file may be on the phone: ask the owner to check it before rerunning. A timed-out read-back may leave an `%TEMP%\apk-delivery-readback-*` folder; it is safe to delete. |
+| 5 | A different file under that name on the phone (other size or SHA-256), in the master folder, or an orphan provenance sidecar | Tell the owner; they may delete the phone file, or you rerun with `-Suffix -2` (or similar). |
 | 6 | Config missing or invalid, package or signing certificate mismatch | Fix the local config from the signing guide it names; never deliver a mismatched signature. |
 | 7 | No APK bound to the commit, several different master copies, or a malformed sidecar | Pass `-Apk` for an APK made from this commit, or get consent and use `-Build`; a broken sidecar is the owner's to fix. |
 | 8 | Invalid parameter combination (`-Build -Apk`, `-Pull -Commit`, non-hex `-Commit`, bad `-Suffix`) | Fix the command. |
@@ -79,7 +79,8 @@ signing an unsigned build `keystore`, `keyAlias`, `ksPassEnv`, `keyPassEnv`. `sd
 `%LOCALAPPDATA%\Android\Sdk`. `device` holds `name`, `vendorId`, `productId`, and
 `storage`/`folder` (defaults `Internal storage`, `Download`; edit them if the phone shows
 localized names). The script writes only `device` (after `-Device`). `-CopyTimeoutSec`
-(default 180) bounds the wait for a copy.
+(default 180) bounds the copy and, separately, the read-back, so a run can wait up to
+twice that.
 
 ## What the script enforces
 
@@ -114,12 +115,14 @@ Each line names the test in `reference/Deliver-Apk.Tests.ps1` that exercises it.
 - Device: chosen by saved exact name, else by saved USB VID/PID if exactly one matches;
   never by the shell's `Type` column, because a phone may appear under a computer-like
   MTP name and be invisible to adb — *Device selection*.
-- Phone: a name present with or without `.apk` but another size is exit 5 and left
-  untouched. Otherwise the phone file (existing or just copied) is read back into a temp
-  folder and its SHA-256 must equal the master's: an existing match is
-  `already-present`, an existing mismatch exit 5, a fresh copy that differs exit 4 —
-  *a different-size file…, same file… verified by read-back, same name and size but
-  different content…, a copy whose read-back differs…, listing without extensions…*.
+- Phone: a name present with or without `.apk` but another reported size is exit 5 and
+  left untouched (no reported size: the read-back decides). Otherwise the phone file
+  (existing or just copied) is read back into a temp folder and its SHA-256 must equal
+  the master's: an existing match is `already-present` (also under `-DryRun`), an
+  existing mismatch exit 5, an unreadable file or a fresh copy that differs exit 4 —
+  *a different-size file…, same file… verified by read-back, cannot be read back…, no
+  size…, same name and size but different content…, a copy whose read-back differs…,
+  listing without extensions…*.
 
 Not covered by the tests (they replace these functions): Windows Shell COM
 (`CopyHere` flags 1028, never "yes to all"; waiting for a stable full size; the
