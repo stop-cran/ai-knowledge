@@ -45,6 +45,15 @@ These moved here from a private repository at commit `d70c626` without their Git
 history: that history is shared with a skill that stays private. Links to
 `romanko-ms/ai-knowledge` in the journal and archive point to that private archive.
 
+## Android delivery
+
+- **[`apk-delivery`](.github/skills/apk-delivery/SKILL.md)** — deliver a signed release
+  APK, bound to a verified-fresh commit, to the owner's phone over USB (Windows MTP):
+  fetch/fast-forward, `<app>-<versionName>-<sha7>.apk` naming, certificate check,
+  no-overwrite master and phone copies, and a saved local phone record. Settings and the
+  device record live in `~\.apk-delivery\config.json`, outside git. Check it with
+  `powershell -NoProfile -ExecutionPolicy Bypass -File .github\skills\apk-delivery\reference\Deliver-Apk.Tests.ps1`.
+
 ## Book skills
 
 The PDF and audiobook skills were extracted from a real, complete project: producing a ~6.5-hour
