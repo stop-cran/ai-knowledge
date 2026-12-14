@@ -1,0 +1,24 @@
+{
+  "sdkDir": "C:\\Users\\<user>\\AppData\\Local\\Android\\Sdk",
+  "device": null,
+  "repos": {
+    "md-reader-android": {
+      "app": "md-reader",
+      "module": "app",
+      "package": "<applicationId>",
+      "certSha256": "<release certificate SHA-256 from apksigner verify --print-certs>",
+      "defaultBranch": "main",
+      "releaseDir": "D:\\Copilot\\md-reader-android\\release",
+      "signingGuide": "<path to the local signing guide>"
+    },
+    "kanji-cards-android": {
+      "app": "kanji-cards",
+      "certSha256": "<release certificate SHA-256>",
+      "signingGuide": "<path to the local signing guide>",
+      "keystore": "<path to upload.jks, only if builds come out unsigned>",
+      "keyAlias": "upload",
+      "ksPassEnv": "KANJI_KS_PASS",
+      "keyPassEnv": "KANJI_KEY_PASS"
+    }
+  }
+}

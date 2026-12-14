@@ -1420,3 +1420,40 @@ P1 F1 (запись в заметки сериала противоречила 
 - Исход: предложено в PR-ветке `improve/proportionate-skill-reviews`;
   ожидание ревью и решения владельца.
 - later_effect: unknown.
+
+## SL-041 · apk-delivery · доставка APK на телефон одним скриптом
+
+- Наблюдалось: доставка APK в md-reader-android описана прозой
+  (`android-emulator/SKILL.md`, `docs/RELEASE.md`) и занимала ~10–20
+  исследовательских вызовов; поиск телефона по `Type -eq 'Mobile Phone'` не нашёл
+  Huawei владельца («LAPTOP-I0LGLLA8 6338», VID 12d1, не виден adb), и координатор
+  сначала сообщил, что телефон не подключён.
+- Ожидалось: детерминированная доставка подписанного релизного APK, привязанного к
+  свежему коммиту, без перезаписи, с сохранённой локальной записью устройства.
+- Предложено: общий скилл `apk-delivery` со скриптом `Deliver-Apk.ps1` и тестами
+  ([#7](https://github.com/stop-cran/ai-knowledge/issues/7)).
+- Решение: владелец — «Shared user skill + script in stop-cran/ai-knowledge» и два
+  независимых методологических ревью до слияния (issuecomment-7681672208); реальное
+  копирование на телефон как `md-reader-0.1.0-f1bf385-e2e1.apk`
+  (issuecomment-7685785640).
+- Исход: внесено в этом выпуске — `.github/skills/apk-delivery/`; тесты
+  `reference/Deliver-Apk.Tests.ps1`; прогон 2026-12-14 доставил
+  `md-reader-0.1.0-f1bf385-e2e1.apk` (1 664 115 байт) на телефон, повторный запуск
+  отказал с кодом 5. `-Build` и подпись неподписанной сборки не запускались.
+- later_effect: unknown.
+
+## SL-042 · apk-delivery · versionName из `platformBuildVersionName`
+
+- Наблюдалось: первый холостой прогон на реальном APK назвал файл
+  `md-reader-16-f1bf385-e2e1.apk`: жадное регистронезависимое выражение взяло
+  `platformBuildVersionName='16'` из вывода `aapt2 dump badging`. Все тесты на
+  подставном `Get-ApkInfo` проходили.
+- Ожидалось: `versionName='0.1.0'`.
+- Предложено: разбирать вывод отдельной функцией `ConvertFrom-Badging`
+  (регистрозависимо, `versionName` после пробела) и проверить её на реальной строке
+  aapt2 36.
+- Решение: координатор — исправление ошибки инструмента в пределах задания #7.
+- Исход: внесено в этом выпуске — тест «versionName is not taken from
+  platformBuildVersionName»; старое выражение на той же строке даёт `16`, новое —
+  `0.1.0`; реальный прогон после исправления дал верное имя.
+- later_effect: unknown.
