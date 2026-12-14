@@ -3,39 +3,45 @@
 Delivers a signed release APK, bound to a verified-fresh commit, to the owner's phone over USB (MTP).
 
 .DESCRIPTION
-Steps, in order; each refusal exits with a distinct code and prints a JSON report:
+Steps, in order; each refusal exits with a distinct code and prints one JSON report on stdout:
   1. Load the local config (outside git) and the settings for this repository.
   2. Freshness: git fetch, then require a clean worktree and HEAD equal to
-     origin/<default branch> (or -Commit). -Pull fast-forwards a clean, behind checkout.
-  3. APK: build it with -Build, or accept an existing APK only if it is bound to
-     that commit (its file name ends in -<sha7>.apk or its provenance sidecar names the commit).
-  4. Inspect it with aapt2/apksigner: package, versionName and the signing certificate
-     SHA-256, which must equal the configured certSha256.
+     origin/<default branch> (or the hex SHA in -Commit). -Pull fast-forwards a clean
+     checkout of the default branch (or a detached HEAD) that is behind; -DryRun only reports it.
+  3. APK: build it with -Build, or accept an existing APK only if it is bound to that commit
+     (a provenance sidecar naming the commit, or without a sidecar -<sha7> in its file name).
+  4. Inspect it with aapt2/apksigner: package, versionName and the signing certificates;
+     every signer must equal the configured certSha256.
   5. Name it <app>-<versionName>-<sha7>[<Suffix>].apk and keep a master copy in releaseDir.
      An existing master file is reused only if its SHA-256 is identical; never overwritten.
   6. Select the phone from the saved device record (name, USB VID/PID). Without a record,
      or when it matches nothing, list candidates and exit 3; rerun with -Device to save one.
-  7. Copy to <storage>\<folder> (default Internal storage\Download) unless a file with that
-     name, with or without the .apk extension, is already there; poll until the size matches.
+  7. Copy to <storage>\<folder> (default Internal storage\Download). If that name, with or
+     without .apk, is already there: same size as the master -> already present (exit 0),
+     otherwise exit 5. Nothing on the phone is overwritten or deleted. After the copy, poll
+     until the phone reports the full size and it stays stable.
 
-Exit codes: 0 delivered (or planned with -DryRun); 1 unexpected error or failed build;
-2 stale or dirty checkout; 3 choose a device; 4 device not ready or copy timed out;
-5 name collision; 6 config, package or signature mismatch; 7 no APK bound to the commit.
+Exit codes: 0 delivered, already present, or planned (-DryRun); 1 unexpected error or failed
+build; 2 stale or dirty checkout; 3 choose a device; 4 device not ready or copy timed out;
+5 a different file with that name exists; 6 config, package or signature problem;
+7 no APK bound to the commit; 8 invalid combination of parameters.
 
 .PARAMETER RepoPath
-The Android repository checkout. Defaults to the current directory.
+The Android repository checkout (any folder inside it). Defaults to the current directory.
 
 .PARAMETER Commit
-Deliver this commit instead of origin/<default branch>. HEAD must still equal it.
+Deliver this commit (hex SHA, 7-40 characters) instead of origin/<default branch>.
+HEAD must equal it. The report marks target=explicit.
 
 .PARAMETER Apk
 An already-built APK. It must be bound to the commit (see step 3).
 
 .PARAMETER Build
 Run gradlew :<module>:assembleRelease. Callers that gate Gradle runs must obtain consent first.
+With -DryRun the build is skipped and freshness and the device are checked.
 
 .PARAMETER Pull
-Fast-forward a clean checkout that is behind origin/<default branch> before checking freshness.
+Fast-forward the default branch (or a detached HEAD) to origin/<default branch> first.
 
 .PARAMETER NoFetch
 Skip git fetch (offline). The report marks fetched=false.
@@ -50,10 +56,14 @@ Appended to the base name before .apk, for example -test1, to avoid a collision 
 Stop after the master copy.
 
 .PARAMETER DryRun
-Check everything and select the device, but write nothing (no master copy, no copy, no config).
+Check everything and select the device, but write nothing: no pull, build, master copy,
+phone copy or config change.
 
 .PARAMETER ConfigPath
 Defaults to $env:APK_DELIVERY_CONFIG, then ~\.apk-delivery\config.json.
+
+.PARAMETER CopyTimeoutSec
+How long to wait for the phone to report the full size. Default 180.
 
 .EXAMPLE
 .\Deliver-Apk.ps1 -RepoPath C:\src\md-reader-android -DryRun
@@ -95,6 +105,16 @@ function Invoke-Git([string]$Repo, [string[]]$Arguments, [switch]$AllowFailure) 
     return $text.Trim()
 }
 
+function Test-Property($Object, [string]$Name) {
+    # Works under StrictMode for empty objects, where .PSObject.Properties.Name throws.
+    return ($null -ne $Object) -and ($null -ne $Object.PSObject.Properties[$Name])
+}
+
+function Get-Setting($Object, [string]$Name, $Default = $null) {
+    if ((Test-Property $Object $Name) -and $null -ne $Object.$Name -and "$($Object.$Name)" -ne '') { return $Object.$Name }
+    return $Default
+}
+
 function Get-DefaultConfigPath {
     if ($env:APK_DELIVERY_CONFIG) { return $env:APK_DELIVERY_CONFIG }
     return Join-Path $HOME '.apk-delivery\config.json'
@@ -102,15 +122,14 @@ function Get-DefaultConfigPath {
 
 function Read-DeliveryConfig([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-        return [pscustomobject]@{ device = $null; repos = [pscustomobject]@{} }
+        Stop-Delivery 6 "Config $Path does not exist. Create it from reference/config.example.json (repos.<repo>.app and certSha256)."
     }
-    $config = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
+    try { $config = Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json }
+    catch { Stop-Delivery 6 "Config $Path is not valid JSON: $($_.Exception.Message)" }
     foreach ($name in 'device', 'repos') {
-        if (-not ($config.PSObject.Properties.Name -contains $name)) {
-            $config | Add-Member -NotePropertyName $name -NotePropertyValue $null
-        }
+        if (-not (Test-Property $config $name)) { $config | Add-Member -NotePropertyName $name -NotePropertyValue $null }
     }
-    if ($null -eq $config.repos) { $config.repos = [pscustomobject]@{} }
+    if ($null -eq $config.repos) { $config.repos = New-Object psobject }
     return $config
 }
 
@@ -120,18 +139,10 @@ function Save-DeviceRecord([string]$Path, $Config, $Candidate, [string]$Storage,
         storage = $Storage; folder = $Folder
     }
     $Config.device = $record
-    $dir = Split-Path -Parent $Path
-    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
     $temp = "$Path.tmp"
     [IO.File]::WriteAllText($temp, ($Config | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
     Move-Item -LiteralPath $temp -Destination $Path -Force
     return $record
-}
-
-function Get-Setting($Object, [string]$Name, $Default = $null) {
-    if ($null -ne $Object -and ($Object.PSObject.Properties.Name -contains $Name) -and
-        $null -ne $Object.$Name -and "$($Object.$Name)" -ne '') { return $Object.$Name }
-    return $Default
 }
 
 function Get-RepoKey([string]$Repo) {
@@ -140,14 +151,18 @@ function Get-RepoKey([string]$Repo) {
     return ($leaf -replace '\.git$', '')
 }
 
-function Get-RepoSettings($Config, [string]$Key) {
-    $repos = $Config.repos
-    if (-not ($repos.PSObject.Properties.Name -contains $Key)) {
-        Stop-Delivery 6 "No settings for repository '$Key' in the config. Add repos.$Key with at least app and certSha256."
+function ConvertTo-Digest([string]$Value) { return ($Value -replace '[^0-9A-Fa-f]', '').ToLowerInvariant() }
+
+function Get-RepoSettings($Config, [string]$Key, [string]$ConfigPath) {
+    if (-not (Test-Property $Config.repos $Key)) {
+        Stop-Delivery 6 "No settings for repository '$Key' in $ConfigPath. Add repos.$Key with at least app and certSha256."
     }
-    $settings = $repos.$Key
+    $settings = $Config.repos.$Key
     foreach ($required in 'app', 'certSha256') {
-        if (-not (Get-Setting $settings $required)) { Stop-Delivery 6 "repos.$Key.$required is missing in the config." }
+        if (-not (Get-Setting $settings $required)) { Stop-Delivery 6 "repos.$Key.$required is missing in $ConfigPath." }
+    }
+    if ((ConvertTo-Digest $settings.certSha256) -notmatch '^[0-9a-f]{64}$') {
+        Stop-Delivery 6 "repos.$Key.certSha256 in $ConfigPath is not a 64-digit SHA-256 (placeholder?)."
     }
     return $settings
 }
@@ -160,24 +175,33 @@ function Get-DefaultBranch([string]$Repo, $Settings) {
     return 'main'
 }
 
-function Test-Freshness([string]$Repo, [string]$DefaultBranch, [string]$Commit, [switch]$Fetch, [switch]$Pull) {
+function Test-Freshness([string]$Repo, [string]$DefaultBranch, [string]$Commit, [switch]$Fetch, [switch]$Pull, [switch]$DryRun) {
     if ($Fetch) { Invoke-Git $Repo @('fetch', '--quiet', 'origin') | Out-Null }
     $targetRef = if ($Commit) { $Commit } else { "origin/$DefaultBranch" }
-    $target = Invoke-Git $Repo @('rev-parse', '--verify', "$targetRef^{commit}") -AllowFailure
-    if ($LASTEXITCODE -ne 0 -or $target -notmatch '^[0-9a-f]{40}$') { Stop-Delivery 2 "Cannot resolve $targetRef." }
+    $target = Invoke-Git $Repo @('rev-parse', '--verify', '--quiet', "$targetRef^{commit}") -AllowFailure
+    if ($target -notmatch '^[0-9a-f]{40}$') { Stop-Delivery 2 "Cannot resolve $targetRef." }
     $dirty = Invoke-Git $Repo @('status', '--porcelain', '--untracked-files=normal')
     if ($dirty) { Stop-Delivery 2 "The worktree is not clean:`n$dirty" }
     $head = Invoke-Git $Repo @('rev-parse', 'HEAD')
-    if ($head -ne $target -and $Pull -and -not $Commit) {
+    $pullInfo = $null
+    if ($head -ne $target -and $Pull) {
+        $branch = Invoke-Git $Repo @('symbolic-ref', '--quiet', '--short', 'HEAD') -AllowFailure
+        if ($branch -and $branch -ne $DefaultBranch) {
+            Stop-Delivery 2 "-Pull only fast-forwards '$DefaultBranch' or a detached HEAD; '$branch' is checked out."
+        }
         Invoke-Git $Repo @('merge-base', '--is-ancestor', $head, $target) -AllowFailure | Out-Null
         if ($LASTEXITCODE -ne 0) { Stop-Delivery 2 "HEAD $head has commits that are not in $targetRef; refusing to pull." }
-        Invoke-Git $Repo @('merge', '--ff-only', '--quiet', $target) | Out-Null
-        $head = Invoke-Git $Repo @('rev-parse', 'HEAD')
+        $pullInfo = [ordered]@{ from = $head; to = $target; done = (-not $DryRun) }
+        if (-not $DryRun) {
+            Invoke-Git $Repo @('merge', '--ff-only', '--quiet', $target) | Out-Null
+            $head = Invoke-Git $Repo @('rev-parse', 'HEAD')
+        }
+        else { $head = $target }
     }
     if ($head -ne $target) {
         Stop-Delivery 2 "HEAD $head is not $targetRef ($target). Check out or pull that commit (or use -Pull)."
     }
-    return $target
+    return [pscustomobject]@{ Sha = $target; Pull = $pullInfo }
 }
 
 function Get-ApkName([string]$App, [string]$VersionName, [string]$Sha, [string]$Suffix = '') {
@@ -195,8 +219,6 @@ function Get-FileSha256([string]$Path) {
     try { return ([BitConverter]::ToString($sha.ComputeHash($stream)) -replace '-', '').ToLowerInvariant() }
     finally { $stream.Dispose(); $sha.Dispose() }
 }
-
-function ConvertTo-Digest([string]$Value) { return ($Value -replace '[^0-9A-Fa-f]', '').ToLowerInvariant() }
 
 function Get-BuildToolsDir($Config) {
     $roots = @((Get-Setting $Config 'sdkDir'), $env:ANDROID_HOME, $env:ANDROID_SDK_ROOT,
@@ -236,34 +258,41 @@ function Get-ApkInfo([string]$Path, $Config) {
     if ($badging.ExitCode -ne 0 -or -not $parsed) {
         Stop-Delivery 6 "aapt2 could not read $Path`: $($badging.Text)"
     }
-    $package = $parsed.Package; $versionName = $parsed.VersionName
     $certs = Invoke-Tool (Join-Path $tools 'apksigner.bat') @('verify', '--print-certs', $Path)
     $digests = @([regex]::Matches($certs.Text, 'certificate SHA-256 digest:\s*([0-9A-Fa-f:]+)') | ForEach-Object { ConvertTo-Digest $_.Groups[1].Value })
     if ($certs.ExitCode -ne 0 -or $digests.Count -eq 0) {
         Stop-Delivery 6 "apksigner verify failed for $Path (is it signed?): $($certs.Text)"
     }
-    return [pscustomobject]@{ Package = $package; VersionName = $versionName; CertSha256 = @($digests | Select-Object -Unique) }
+    return [pscustomobject]@{ Package = $parsed.Package; VersionName = $parsed.VersionName; CertSha256 = @($digests | Select-Object -Unique) }
+}
+
+function Select-BuildOutput([string]$OutDir) {
+    # Picks the APK Gradle reports, whether or not this run rewrote it (UP-TO-DATE keeps old files).
+    $metadata = Join-Path $OutDir 'output-metadata.json'
+    if (Test-Path -LiteralPath $metadata) {
+        $files = @((Get-Content -LiteralPath $metadata -Raw | ConvertFrom-Json).elements | ForEach-Object { $_.outputFile })
+        if ($files.Count -eq 1) { return Join-Path $OutDir $files[0] }
+    }
+    $apks = @(Get-ChildItem -LiteralPath $OutDir -Filter '*.apk' -File -ErrorAction SilentlyContinue)
+    if ($apks.Count -ne 1) { Stop-Delivery 1 "Expected one APK in $OutDir, found $($apks.Count)." }
+    return $apks[0].FullName
 }
 
 function Invoke-ReleaseBuild([string]$Repo, $Settings, $Config) {
     $module = Get-Setting $Settings 'module' 'app'
-    $started = Get-Date
     Push-Location $Repo
     try {
         $previous = $ErrorActionPreference
         $ErrorActionPreference = 'Continue'
-        & .\gradlew.bat --no-daemon ":$($module):assembleRelease" 2>&1 | ForEach-Object { Write-Host "$_" }
+        # Gradle output goes to stderr so stdout carries only the JSON report.
+        & .\gradlew.bat --no-daemon ":$($module):assembleRelease" 2>&1 | ForEach-Object { [Console]::Error.WriteLine("$_") }
         $code = $LASTEXITCODE
         $ErrorActionPreference = $previous
     }
     finally { Pop-Location }
     if ($code -ne 0) { Stop-Delivery 1 "Gradle assembleRelease failed with exit code $code." }
-    $outDir = Join-Path $Repo "$module\build\outputs\apk\release"
-    $built = @(Get-ChildItem -LiteralPath $outDir -Filter '*.apk' -ErrorAction SilentlyContinue |
-        Where-Object { $_.LastWriteTime -ge $started.AddSeconds(-2) })
-    if ($built.Count -ne 1) { Stop-Delivery 1 "Expected one fresh APK in $outDir, found $($built.Count)." }
-    $apk = $built[0].FullName
-    if ($built[0].Name -like '*unsigned*') {
+    $apk = Select-BuildOutput (Join-Path $Repo "$module\build\outputs\apk\release")
+    if ((Split-Path -Leaf $apk) -like '*unsigned*') {
         $keystore = Get-Setting $Settings 'keystore'
         if (-not $keystore) {
             Stop-Delivery 6 "The build produced an unsigned APK and repos.<repo>.keystore is not configured. See the signing guide: $(Get-Setting $Settings 'signingGuide' '(none configured)')."
@@ -276,29 +305,34 @@ function Invoke-ReleaseBuild([string]$Repo, $Settings, $Config) {
             '--key-pass', "env:$(Get-Setting $Settings 'keyPassEnv' 'APK_KEY_PASS')",
             '--out', $signed, $apk)
         if ($sign.ExitCode -ne 0) { Stop-Delivery 6 "apksigner sign failed: $($sign.Text)" }
-        $apk = $signed
+        return [pscustomobject]@{ Path = $signed; Temporary = $true }
     }
-    return $apk
+    return [pscustomobject]@{ Path = $apk; Temporary = $false }
 }
 
 function Get-ProvenancePath([string]$ApkPath) { return "$ApkPath.provenance.json" }
 
 function Test-ApkBoundToCommit([string]$Path, [string]$Sha) {
-    if ([IO.Path]::GetFileNameWithoutExtension($Path) -match "-$($Sha.Substring(0, 7))(-[^\\]*)?$") { return $true }
     $sidecar = Get-ProvenancePath $Path
     if (Test-Path -LiteralPath $sidecar) {
+        # A sidecar is authoritative, even when the file name suggests another commit.
         $record = Get-Content -LiteralPath $sidecar -Raw | ConvertFrom-Json
         return ((Get-Setting $record 'commit') -eq $Sha)
     }
-    return $false
+    return ([IO.Path]::GetFileNameWithoutExtension($Path) -match "-$($Sha.Substring(0, 7))(-[^\\]*)?$")
 }
 
 function Find-BoundApk([string]$ReleaseDir, [string]$App, [string]$Sha) {
     if (-not (Test-Path -LiteralPath $ReleaseDir)) { return $null }
-    $found = @(Get-ChildItem -LiteralPath $ReleaseDir -Filter "$App-*-$($Sha.Substring(0, 7)).apk" -File)
-    if ($found.Count -gt 1) { Stop-Delivery 7 "Several master APKs match $($Sha.Substring(0, 7)) in $ReleaseDir; pass -Apk." }
-    if ($found.Count -eq 1) { return $found[0].FullName }
-    return $null
+    $sha7 = $Sha.Substring(0, 7)
+    $found = @(Get-ChildItem -LiteralPath $ReleaseDir -Filter "$App-*.apk" -File |
+        Where-Object { $_.BaseName -match "-$sha7(-[A-Za-z0-9._-]+)?$" -and (Test-ApkBoundToCommit $_.FullName $Sha) })
+    if ($found.Count -eq 0) { return $null }
+    $hashes = @($found | ForEach-Object { Get-FileSha256 $_.FullName } | Select-Object -Unique)
+    if ($hashes.Count -gt 1) {
+        Stop-Delivery 7 "Several different master APKs match $sha7 in $ReleaseDir ($(($found | ForEach-Object Name) -join ', ')); pass -Apk."
+    }
+    return ($found | Sort-Object { $_.Name.Length } | Select-Object -First 1).FullName
 }
 
 function Publish-MasterCopy([string]$Source, [string]$ReleaseDir, [string]$Name, [string]$Sha, $Info, [switch]$DryRun) {
@@ -312,17 +346,14 @@ function Publish-MasterCopy([string]$Source, [string]$ReleaseDir, [string]$Name,
     }
     if ($DryRun) { return [pscustomobject]@{ Path = $target; Sha256 = $hash; Action = 'WouldCreate' } }
     if (-not (Test-Path -LiteralPath $ReleaseDir)) { New-Item -ItemType Directory -Path $ReleaseDir | Out-Null }
-    Copy-Item -LiteralPath $Source -Destination $target
-    $sidecar = Get-ProvenancePath $target
-    if (-not (Test-Path -LiteralPath $sidecar)) {
-        $provenance = [pscustomobject]@{ commit = $Sha; sha256 = $hash; package = $Info.Package
-            versionName = $Info.VersionName; certSha256 = @($Info.CertSha256); created = (Get-Date).ToString('o') }
-        [IO.File]::WriteAllText($sidecar, ($provenance | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding $false))
-    }
+    [IO.File]::Copy($Source, $target, $false)
+    $provenance = [pscustomobject]@{ commit = $Sha; sha256 = $hash; package = $Info.Package
+        versionName = $Info.VersionName; certSha256 = @($Info.CertSha256); created = (Get-Date).ToString('o') }
+    [IO.File]::WriteAllText((Get-ProvenancePath $target), ($provenance | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding $false))
     return [pscustomobject]@{ Path = $target; Sha256 = $hash; Action = 'Created' }
 }
 
-# --- MTP access through the Windows Shell. Tests replace these four functions. ---
+# --- MTP access through the Windows Shell. Tests replace the four functions after Get-UsbIds. ---
 
 function Get-UsbIds([string]$ShellPath) {
     # MTP items in NameSpace(17) carry the PnP path, e.g. ...\\?\usb#vid_12d1&pid_107e&mi_00#...
@@ -352,46 +383,49 @@ function Get-MtpTargetFolder($Candidate, [string]$Storage, [string]$Folder) {
         Stop-Delivery 4 "'$($Candidate.Name)' shows no storage: unlock the phone and choose USB mode 'File transfer', then rerun."
     }
     $storageItem = $storages | Where-Object { $_.Name -eq $Storage } | Select-Object -First 1
-    if (-not $storageItem) { Stop-Delivery 4 "Storage '$Storage' not found on '$($Candidate.Name)'. Found: $(($storages | ForEach-Object Name) -join ', ')." }
+    if (-not $storageItem) {
+        Stop-Delivery 4 "Storage '$Storage' not found on '$($Candidate.Name)'. Found: $(($storages | ForEach-Object Name) -join ', '). If the name is localized, set device.storage in the config."
+    }
     $folderItem = @($storageItem.GetFolder.Items()) | Where-Object { $_.Name -eq $Folder } | Select-Object -First 1
-    if (-not $folderItem) { Stop-Delivery 4 "Folder '$Storage\$Folder' not found on '$($Candidate.Name)'." }
+    if (-not $folderItem) { Stop-Delivery 4 "Folder '$Storage\$Folder' not found on '$($Candidate.Name)'; set device.folder in the config if it is named differently." }
     return $folderItem.GetFolder
 }
 
-function Get-MtpFolderNames($TargetFolder) { return @(@($TargetFolder.Items()) | ForEach-Object { $_.Name }) }
+function Get-MtpFolderEntries($TargetFolder) {
+    return @(@($TargetFolder.Items()) | ForEach-Object {
+        $size = $_.ExtendedProperty('System.Size'); if ($null -eq $size) { $size = $_.Size }
+        [pscustomobject]@{ Name = $_.Name; Size = [int64]$size } })
+}
 
 function Copy-FileToMtp($TargetFolder, [string]$LocalPath, [string]$Name, [int]$TimeoutSec) {
     # The local file already carries the final name; CopyHere keeps it. 4 = no progress UI,
     # 1024 = no error UI. 16 ("yes to all") is never used, so Windows cannot overwrite silently.
     $TargetFolder.CopyHere($LocalPath, 1028)
     $expected = (Get-Item -LiteralPath $LocalPath).Length
-    $base = [IO.Path]::GetFileNameWithoutExtension($Name)
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
+    $stable = 0
     while ((Get-Date) -lt $deadline) {
         Start-Sleep -Milliseconds 750
-        $item = @($TargetFolder.Items()) | Where-Object { $_.Name -eq $Name -or $_.Name -eq $base } | Select-Object -First 1
-        if ($item) {
-            $size = $item.ExtendedProperty('System.Size')
-            if ($null -eq $size) { $size = $item.Size }
-            if ([int64]$size -eq $expected) { return $true }
-        }
+        $entry = Get-MtpFolderEntries $TargetFolder | Where-Object { Test-NameTaken @($_.Name) $Name } | Select-Object -First 1
+        # MTP can announce the full size before the data arrives; require it to hold for several polls.
+        if ($entry -and $entry.Size -eq $expected) { $stable++ } else { $stable = 0 }
+        if ($stable -ge 4) { Start-Sleep -Seconds 2; return $true }
     }
-    Stop-Delivery 4 "Copy of $Name did not reach $expected bytes within $TimeoutSec s; check the phone is unlocked and in File transfer mode."
+    Stop-Delivery 4 "Copy of $Name did not reach a stable $expected bytes within $TimeoutSec s. A partial '$Name' may now be on the phone: ask the owner to check or delete it (this script never deletes). Check the phone is unlocked and in File transfer mode."
 }
 
-# --- Device selection: pure logic, unit-tested. ---
+# --- Device selection and collision rules: pure logic, unit-tested. ---
 
 function Select-Device($Candidates, $Record, [string]$Requested) {
     $Candidates = @($Candidates)
     $names = ($Candidates | ForEach-Object { "'$($_.Name)' (VID $($_.VendorId), PID $($_.ProductId))" }) -join '; '
+    if ($Candidates.Count -eq 0) {
+        Stop-Delivery 4 "No MTP device is connected. Connect the phone by USB, unlock it and choose 'File transfer'."
+    }
     if ($Requested) {
         $hit = @($Candidates | Where-Object { $_.Name -eq $Requested })
         if ($hit.Count -eq 1) { return [pscustomobject]@{ Candidate = $hit[0]; Save = $true; Note = 'selected by -Device' } }
-        if ($Candidates.Count -eq 0) { Stop-Delivery 4 "No MTP device is connected. Connect the phone by USB, unlock it and choose 'File transfer'." }
         Stop-Delivery 3 "No single MTP device is named '$Requested'. Candidates: $names"
-    }
-    if ($Candidates.Count -eq 0) {
-        Stop-Delivery 4 "No MTP device is connected. Connect the phone by USB, unlock it and choose 'File transfer'."
     }
     if ($null -eq $Record) {
         Stop-Delivery 3 "No saved device. Ask the owner which phone to use, then rerun with -Device '<name>'. Candidates: $names"
@@ -407,7 +441,7 @@ function Select-Device($Candidates, $Record, [string]$Requested) {
                 Note = "saved name '$savedName' not found; matched saved VID/PID, now named '$($byId[0].Name)'" }
         }
     }
-    Stop-Delivery 3 "The saved device '$savedName' matches no connected device. Ask the owner, then rerun with -Device '<name>'. Candidates: $names"
+    Stop-Delivery 3 "The saved device '$savedName' matches no single connected device. Ask the owner, then rerun with -Device '<name>'. Candidates: $names"
 }
 
 function Test-NameTaken([string[]]$Existing, [string]$Name) {
@@ -423,54 +457,71 @@ function Invoke-ApkDelivery {
         [int]$CopyTimeoutSec = 180)
 
     $report = [ordered]@{ status = 'error'; exitCode = 1; message = ''; repo = $null; commit = $null
-        fetched = (-not $NoFetch); apk = $null; sha256 = $null; package = $null; versionName = $null
-        certSha256 = $null; master = $null; device = $null; destination = $null; dryRun = [bool]$DryRun; notes = @() }
+        target = $(if ($Commit) { 'explicit' } else { 'origin-default' }); fetched = (-not $NoFetch); pull = $null
+        apk = $null; sha256 = $null; package = $null; versionName = $null; certSha256 = $null
+        master = $null; device = $null; destination = $null; dryRun = [bool]$DryRun; notes = @() }
+    $temporary = $null
     try {
+        if ($Build -and $Apk) { Stop-Delivery 8 'Use either -Build or -Apk, not both.' }
+        if ($Pull -and $Commit) { Stop-Delivery 8 '-Pull applies to origin/<default branch>; it cannot be combined with -Commit.' }
+        if ($Commit -and $Commit -notmatch '^[0-9a-fA-F]{7,40}$') { Stop-Delivery 8 "-Commit must be a hex commit SHA, not '$Commit'." }
+        if ($Suffix -and $Suffix -notmatch '^-[A-Za-z0-9._-]+$') { Stop-Delivery 8 "Suffix must start with '-' and use only letters, digits, '.', '_' or '-'." }
         if (-not $ConfigPath) { $ConfigPath = Get-DefaultConfigPath }
-        if ($Suffix -and $Suffix -notmatch '^-[A-Za-z0-9._-]+$') { Stop-Delivery 6 "Suffix must start with '-' and use only letters, digits, '.', '_' or '-'." }
-        $RepoPath = (Resolve-Path -LiteralPath $RepoPath).Path
+        $RepoPath = Invoke-Git (Resolve-Path -LiteralPath $RepoPath).Path @('rev-parse', '--show-toplevel')
+        $RepoPath = [IO.Path]::GetFullPath($RepoPath)
         $config = Read-DeliveryConfig $ConfigPath
         $key = Get-RepoKey $RepoPath
         $report.repo = $key
-        $settings = Get-RepoSettings $config $key
+        $settings = Get-RepoSettings $config $key $ConfigPath
         $app = Get-Setting $settings 'app'
         $branch = Get-DefaultBranch $RepoPath $settings
-        if ($Build -and $Apk) { Stop-Delivery 6 'Use either -Build or -Apk, not both.' }
 
-        $sha = Test-Freshness $RepoPath $branch $Commit -Fetch:(-not $NoFetch) -Pull:$Pull
+        $fresh = Test-Freshness $RepoPath $branch $Commit -Fetch:(-not $NoFetch) -Pull:$Pull -DryRun:$DryRun
+        $sha = $fresh.Sha
         $report.commit = $sha
+        $report.pull = $fresh.Pull
         $releaseDir = Get-Setting $settings 'releaseDir' (Join-Path 'D:\Copilot' (Join-Path $key 'release'))
 
-        if ($Build) {
-            if ($DryRun) { Stop-Delivery 6 '-Build cannot be combined with -DryRun.' }
-            $source = Invoke-ReleaseBuild $RepoPath $settings $config
+        $source = $null
+        if ($Build -and $DryRun) {
+            $report.notes += 'build skipped by -DryRun; APK, signature and name not checked'
+        }
+        elseif ($Build) {
+            $built = Invoke-ReleaseBuild $RepoPath $settings $config
+            $source = $built.Path
+            if ($built.Temporary) { $temporary = $source }
         }
         elseif ($Apk) {
             $source = (Resolve-Path -LiteralPath $Apk).Path
             if (-not (Test-ApkBoundToCommit $source $sha)) {
-                Stop-Delivery 7 "$source is not bound to $($sha.Substring(0, 7)): its name lacks -$($sha.Substring(0, 7)) and no provenance sidecar names this commit. Build it with -Build."
+                Stop-Delivery 7 "$source is not bound to $($sha.Substring(0, 7)): its provenance sidecar names another commit, or it has none and its name lacks -$($sha.Substring(0, 7))."
             }
         }
         else {
             $source = Find-BoundApk $releaseDir $app $sha
-            if (-not $source) { Stop-Delivery 7 "No APK for $($sha.Substring(0, 7)) in $releaseDir. Build with -Build (needs Gradle consent) or pass -Apk." }
+            if (-not $source) { Stop-Delivery 7 "No APK for $($sha.Substring(0, 7)) in $releaseDir. Pass -Apk, or build with -Build (needs Gradle consent)." }
         }
 
-        $info = Get-ApkInfo $source $config
-        $report.package = $info.Package; $report.versionName = $info.VersionName; $report.certSha256 = @($info.CertSha256)
-        $expectedPackage = Get-Setting $settings 'package'
-        if ($expectedPackage -and $info.Package -ne $expectedPackage) { Stop-Delivery 6 "Package $($info.Package) is not the configured $expectedPackage." }
-        $expectedCert = ConvertTo-Digest (Get-Setting $settings 'certSha256')
-        if (@($info.CertSha256) -notcontains $expectedCert) {
-            Stop-Delivery 6 "Signing certificate $(@($info.CertSha256) -join ', ') is not the configured $expectedCert. Do not deliver; see $(Get-Setting $settings 'signingGuide' 'the signing guide')."
+        $name = $null
+        $master = $null
+        if ($source) {
+            $info = Get-ApkInfo $source $config
+            $report.package = $info.Package; $report.versionName = $info.VersionName; $report.certSha256 = @($info.CertSha256)
+            $expectedPackage = Get-Setting $settings 'package'
+            if ($expectedPackage -and $info.Package -ne $expectedPackage) { Stop-Delivery 6 "Package $($info.Package) is not the configured $expectedPackage." }
+            $expectedCert = ConvertTo-Digest (Get-Setting $settings 'certSha256')
+            $foreign = @(@($info.CertSha256) | Where-Object { $_ -ne $expectedCert })
+            if ($foreign.Count -gt 0) {
+                Stop-Delivery 6 "Signing certificate(s) $(@($info.CertSha256) -join ', ') are not only the configured $expectedCert. Do not deliver; see $(Get-Setting $settings 'signingGuide' 'the signing guide')."
+            }
+            $name = Get-ApkName $app $info.VersionName $sha $Suffix
+            $report.apk = $name
+            $master = Publish-MasterCopy $source $releaseDir $name $sha $info -DryRun:$DryRun
+            $report.sha256 = $master.Sha256
+            $report.master = "$($master.Action): $($master.Path)"
         }
 
-        $name = Get-ApkName $app $info.VersionName $sha $Suffix
-        $report.apk = $name
-        $master = Publish-MasterCopy $source $releaseDir $name $sha $info -DryRun:$DryRun
-        $report.sha256 = $master.Sha256
-        $report.master = "$($master.Action): $($master.Path)"
-
+        $status = if ($DryRun) { 'planned' } else { 'delivered' }
         if (-not $NoDevice) {
             $storage = Get-Setting $config.device 'storage' 'Internal storage'
             $folder = Get-Setting $config.device 'folder' 'Download'
@@ -483,21 +534,33 @@ function Invoke-ApkDelivery {
                 Save-DeviceRecord $ConfigPath $config $candidate $storage $folder | Out-Null
                 $report.notes += "saved device record to $ConfigPath"
             }
-            if (Test-NameTaken (Get-MtpFolderNames $targetFolder) $name) {
-                Stop-Delivery 5 "$name already exists in $storage\$folder on '$($candidate.Name)'; it is never overwritten. Use -Suffix for a deliberate new name."
+            if ($name) {
+                $report.destination = "$($candidate.Name)\$storage\$folder\$name"
+                $existing = @(Get-MtpFolderEntries $targetFolder | Where-Object { Test-NameTaken @($_.Name) $name })
+                $expectedSize = if (Test-Path -LiteralPath $master.Path) { (Get-Item -LiteralPath $master.Path).Length } else { (Get-Item -LiteralPath $source).Length }
+                if ($existing.Count -gt 0) {
+                    if ($existing.Count -eq 1 -and $existing[0].Size -eq $expectedSize) {
+                        $status = 'already-present'
+                        $report.notes += "a file named $name of the same size ($expectedSize bytes) is already on the phone; nothing copied (size compared, not content)"
+                    }
+                    else {
+                        Stop-Delivery 5 "$name already exists in $storage\$folder on '$($candidate.Name)' with size $(@($existing | ForEach-Object Size) -join '/') instead of $expectedSize (partial copy?). It is never overwritten or deleted: ask the owner to check it, or use -Suffix for a deliberate new name."
+                    }
+                }
+                elseif (-not $DryRun) { Copy-FileToMtp $targetFolder $master.Path $name $CopyTimeoutSec | Out-Null }
             }
-            $report.destination = "$($candidate.Name)\$storage\$folder\$name"
-            if (-not $DryRun) { Copy-FileToMtp $targetFolder $master.Path $name $CopyTimeoutSec | Out-Null }
         }
-        $report.status = if ($DryRun) { 'planned' } else { 'delivered' }
+        $report.status = $status
         $report.exitCode = 0
     }
     catch {
         $code = $_.Exception.Data['DeliveryExit']
         $report.exitCode = if ($null -ne $code) { [int]$code } else { 1 }
-        $report.status = 'refused'
-        if ($report.exitCode -eq 1) { $report.status = 'error' }
+        $report.status = if ($report.exitCode -eq 1) { 'error' } else { 'refused' }
         $report.message = $_.Exception.Message
+    }
+    finally {
+        if ($temporary -and (Test-Path -LiteralPath $temporary)) { Remove-Item -LiteralPath $temporary -Force }
     }
     return [pscustomobject]$report
 }
