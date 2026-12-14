@@ -17,14 +17,15 @@ Steps, in order; each refusal exits with a distinct code and prints one JSON rep
   6. Select the phone from the saved device record (name, USB VID/PID). Without a record,
      or when it matches nothing, list candidates and exit 3; rerun with -Device to save one.
   7. Copy to <storage>\<folder> (default Internal storage\Download). If that name, with or
-     without .apk, is already there: same size as the master -> already present (exit 0),
-     otherwise exit 5. Nothing on the phone is overwritten or deleted. After the copy, poll
-     until the phone reports the full size and it stays stable.
+     without .apk, is already there with another size -> exit 5. The phone file (existing or
+     just copied) is read back to %TEMP% and its SHA-256 must equal the master's: an existing
+     match is already present (exit 0), an existing mismatch exit 5, a bad fresh copy exit 4.
+     Nothing on the phone or in the master folder is overwritten or deleted.
 
 Exit codes: 0 delivered, already present, or planned (-DryRun); 1 unexpected error or failed
-build; 2 stale or dirty checkout; 3 choose a device; 4 device not ready or copy timed out;
-5 a different file with that name exists; 6 config, package or signature problem;
-7 no APK bound to the commit; 8 invalid combination of parameters.
+build; 2 stale or dirty checkout; 3 choose a device; 4 device not ready, copy timed out or read
+back different; 5 a different file with that name exists; 6 config, package or signature
+problem; 7 no APK bound to the commit; 8 invalid combination of parameters.
 
 .PARAMETER RepoPath
 The Android repository checkout (any folder inside it). Defaults to the current directory.
@@ -316,7 +317,8 @@ function Test-ApkBoundToCommit([string]$Path, [string]$Sha) {
     $sidecar = Get-ProvenancePath $Path
     if (Test-Path -LiteralPath $sidecar) {
         # A sidecar is authoritative, even when the file name suggests another commit.
-        $record = Get-Content -LiteralPath $sidecar -Raw | ConvertFrom-Json
+        try { $record = Get-Content -LiteralPath $sidecar -Raw | ConvertFrom-Json }
+        catch { Stop-Delivery 7 "Provenance sidecar $sidecar is not valid JSON; fix or remove it (owner's call)." }
         return ((Get-Setting $record 'commit') -eq $Sha)
     }
     return ([IO.Path]::GetFileNameWithoutExtension($Path) -match "-$($Sha.Substring(0, 7))(-[^\\]*)?$")
@@ -345,15 +347,19 @@ function Publish-MasterCopy([string]$Source, [string]$ReleaseDir, [string]$Name,
         return [pscustomobject]@{ Path = $target; Sha256 = $hash; Action = 'Reused' }
     }
     if ($DryRun) { return [pscustomobject]@{ Path = $target; Sha256 = $hash; Action = 'WouldCreate' } }
+    $sidecar = Get-ProvenancePath $target
+    if (Test-Path -LiteralPath $sidecar) {
+        Stop-Delivery 5 "$sidecar exists without its APK; it is never overwritten. Ask the owner, or use -Suffix."
+    }
     if (-not (Test-Path -LiteralPath $ReleaseDir)) { New-Item -ItemType Directory -Path $ReleaseDir | Out-Null }
     [IO.File]::Copy($Source, $target, $false)
     $provenance = [pscustomobject]@{ commit = $Sha; sha256 = $hash; package = $Info.Package
         versionName = $Info.VersionName; certSha256 = @($Info.CertSha256); created = (Get-Date).ToString('o') }
-    [IO.File]::WriteAllText((Get-ProvenancePath $target), ($provenance | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding $false))
+    [IO.File]::WriteAllText($sidecar, ($provenance | ConvertTo-Json -Depth 4), (New-Object Text.UTF8Encoding $false))
     return [pscustomobject]@{ Path = $target; Sha256 = $hash; Action = 'Created' }
 }
 
-# --- MTP access through the Windows Shell. Tests replace the four functions after Get-UsbIds. ---
+# --- MTP access through the Windows Shell. Tests replace the five functions after Get-UsbIds. ---
 
 function Get-UsbIds([string]$ShellPath) {
     # MTP items in NameSpace(17) carry the PnP path, e.g. ...\\?\usb#vid_12d1&pid_107e&mi_00#...
@@ -412,6 +418,27 @@ function Copy-FileToMtp($TargetFolder, [string]$LocalPath, [string]$Name, [int]$
         if ($stable -ge 4) { Start-Sleep -Seconds 2; return $true }
     }
     Stop-Delivery 4 "Copy of $Name did not reach a stable $expected bytes within $TimeoutSec s. A partial '$Name' may now be on the phone: ask the owner to check or delete it (this script never deletes). Check the phone is unlocked and in File transfer mode."
+}
+
+function Get-MtpFileSha256($TargetFolder, [string]$Name, [int64]$ExpectedSize, [int]$TimeoutSec) {
+    # Copies the phone file back into an empty temp folder and hashes it: the phone's reported size
+    # alone cannot show that the data has landed. Returns $null if the read-back does not complete.
+    $item = @($TargetFolder.Items()) | Where-Object { Test-NameTaken @($_.Name) $Name } | Select-Object -First 1
+    if (-not $item) { return $null }
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("apk-delivery-readback-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $dir | Out-Null
+    try {
+        (New-Object -ComObject Shell.Application).NameSpace($dir).CopyHere($item, 1028)
+        $deadline = (Get-Date).AddSeconds($TimeoutSec)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 750
+            $file = Get-ChildItem -LiteralPath $dir -File | Select-Object -First 1
+            if (-not $file -or $file.Length -lt $ExpectedSize) { continue }
+            try { return Get-FileSha256 $file.FullName } catch [IO.IOException] { continue }
+        }
+        return $null
+    }
+    finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
 # --- Device selection and collision rules: pure logic, unit-tested. ---
@@ -538,16 +565,24 @@ function Invoke-ApkDelivery {
                 $report.destination = "$($candidate.Name)\$storage\$folder\$name"
                 $existing = @(Get-MtpFolderEntries $targetFolder | Where-Object { Test-NameTaken @($_.Name) $name })
                 $expectedSize = if (Test-Path -LiteralPath $master.Path) { (Get-Item -LiteralPath $master.Path).Length } else { (Get-Item -LiteralPath $source).Length }
-                if ($existing.Count -gt 0) {
-                    if ($existing.Count -eq 1 -and $existing[0].Size -eq $expectedSize) {
-                        $status = 'already-present'
-                        $report.notes += "a file named $name of the same size ($expectedSize bytes) is already on the phone; nothing copied (size compared, not content)"
-                    }
-                    else {
-                        Stop-Delivery 5 "$name already exists in $storage\$folder on '$($candidate.Name)' with size $(@($existing | ForEach-Object Size) -join '/') instead of $expectedSize (partial copy?). It is never overwritten or deleted: ask the owner to check it, or use -Suffix for a deliberate new name."
-                    }
+                if ($existing.Count -gt 1 -or ($existing.Count -eq 1 -and $existing[0].Size -ne $expectedSize)) {
+                    Stop-Delivery 5 "$name already exists in $storage\$folder on '$($candidate.Name)' with size $(@($existing | ForEach-Object Size) -join '/') instead of $expectedSize (partial copy?). It is never overwritten or deleted: ask the owner to check it, or use -Suffix for a deliberate new name."
                 }
-                elseif (-not $DryRun) { Copy-FileToMtp $targetFolder $master.Path $name $CopyTimeoutSec | Out-Null }
+                $copied = $false
+                if ($existing.Count -eq 0) {
+                    if ($DryRun) { $targetFolder = $null }
+                    else { Copy-FileToMtp $targetFolder $master.Path $name $CopyTimeoutSec | Out-Null; $copied = $true }
+                }
+                if ($targetFolder) {
+                    $phoneHash = Get-MtpFileSha256 $targetFolder $name $expectedSize $CopyTimeoutSec
+                    if ($phoneHash -ne $master.Sha256) {
+                        $what = if ($null -eq $phoneHash) { 'could not be read back' } else { "has SHA-256 $phoneHash" }
+                        $code = if ($copied) { 4 } else { 5 }
+                        Stop-Delivery $code "$name on the phone $what, not the master's $($master.Sha256) (incomplete or different file). It is never overwritten or deleted: ask the owner to check it, or use -Suffix for a deliberate new name."
+                    }
+                    $report.notes += "phone copy read back; SHA-256 matches the master"
+                    if (-not $copied) { $status = 'already-present' }
+                }
             }
         }
         $report.status = $status

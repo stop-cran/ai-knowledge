@@ -45,11 +45,19 @@ function Get-MtpFolderEntries($TargetFolder) {
     # Real MTP listings show names without the extension.
     return @(Get-ChildItem -LiteralPath $TargetFolder -File | ForEach-Object { [pscustomobject]@{ Name = $_.BaseName; Size = $_.Length } })
 }
+$script:CorruptCopy = $false
 function Copy-FileToMtp($TargetFolder, [string]$LocalPath, [string]$Name, [int]$TimeoutSec) {
     $target = Join-Path $TargetFolder $Name
     if (Test-Path -LiteralPath $target) { throw "fake phone: $Name would be overwritten" }
     Copy-Item -LiteralPath $LocalPath -Destination $target
+    # Simulates a transfer that reported the full size but landed different bytes.
+    if ($script:CorruptCopy) { $bytes = [IO.File]::ReadAllBytes($target); $bytes[0] = $bytes[0] -bxor 1; [IO.File]::WriteAllBytes($target, $bytes) }
     return $true
+}
+function Get-MtpFileSha256($TargetFolder, [string]$Name, [int64]$ExpectedSize, [int]$TimeoutSec) {
+    $file = Get-ChildItem -LiteralPath $TargetFolder -File | Where-Object { Test-NameTaken @($_.BaseName) $Name } | Select-Object -First 1
+    if ($file) { return Get-FileSha256 $file.FullName }
+    return $null
 }
 
 function New-Device([string]$Name, [string]$Vid, [string]$ProductId) {
@@ -234,6 +242,15 @@ echo BUILD SUCCESSFUL
     Assert ((Split-Path -Leaf (Find-BoundApk $masters 'demo' $sha2)) -eq "demo-1.0-$sha2_7-e2e1.apk") 'a master copy that exists only with a suffix is found'
     Set-Content -LiteralPath (Join-Path $masters "demo-1.0-$sha2_7-e2e2.apk") -Value 'other'
     Assert ((Get-StopCode { Find-BoundApk $masters 'demo' $sha2 }) -eq 7) 'several different master copies for one commit are exit 7'
+    Set-Content -LiteralPath (Join-Path $masters "demo-1.0-$sha2_7-e2e2.apk.provenance.json") -Value '{ not json'
+    Assert ((Get-StopCode { Find-BoundApk $masters 'demo' $sha2 }) -eq 7) 'a malformed sidecar is exit 7, not an unexpected error'
+    $orphanDir = Join-Path $root 'orphan'
+    New-Item -ItemType Directory -Path $orphanDir | Out-Null
+    $orphan = Join-Path $orphanDir "demo-1.0-$sha2_7.apk.provenance.json"
+    Set-Content -LiteralPath $orphan -Value 'owner note'
+    $info = [pscustomobject]@{ Package = 'p'; VersionName = '1.0'; CertSha256 = @($certHex) }
+    Assert ((Get-StopCode { Publish-MasterCopy $unbound $orphanDir "demo-1.0-$sha2_7.apk" $sha2 $info }) -eq 5 -and
+        (Get-Content $orphan -Raw) -match 'owner note' -and -not (Test-Path (Join-Path $orphanDir "demo-1.0-$sha2_7.apk"))) 'an orphan sidecar is not overwritten'
 
     # Device selection (pure logic)
     $phoneA = New-Device 'PHONE-A 1234' '12d1' '107e'
@@ -269,10 +286,17 @@ echo BUILD SUCCESSFUL
     Assert ($saved.device.vendorId -eq '12d1' -and $saved.device.name -eq 'PHONE-A 1234' -and $saved.repos.demo.app -eq 'demo' -and $saved.repos.demo.releaseDir -eq $release) 'device record is saved and repo settings are kept'
     Assert ($r.destination -eq "PHONE-A 1234\Internal storage\Download\demo-1.0-$sha2_7.apk") 'report names the destination'
     $r = Invoke-ApkDelivery @common
-    Assert ($r.exitCode -eq 0 -and $r.status -eq 'already-present') 'same name and size on the phone is reported as already present, not copied'
+    Assert ($r.exitCode -eq 0 -and $r.status -eq 'already-present' -and ($r.notes -match 'read back')) 'same file on the phone is verified by read-back and reported as already present'
+    $changed = [IO.File]::ReadAllBytes($delivered); $changed[0] = $changed[0] -bxor 1; [IO.File]::WriteAllBytes($delivered, $changed)
+    $r = Invoke-ApkDelivery @common
+    Assert ($r.exitCode -eq 5 -and $r.message -match 'SHA-256') 'same name and size but different content is exit 5, not already present'
     Set-Content -LiteralPath $delivered -Value 'xx' -NoNewline
     $r = Invoke-ApkDelivery @common
     Assert ($r.exitCode -eq 5 -and $r.message -match 'partial' -and (Get-Content $delivered -Raw) -eq 'xx') 'a different-size file with that name is exit 5 and stays untouched'
+    $script:CorruptCopy = $true
+    $r = Invoke-ApkDelivery @common -Suffix '-bad'
+    Assert ($r.exitCode -eq 4 -and $r.message -match 'incomplete') 'a copy whose read-back differs is exit 4, not delivered'
+    $script:CorruptCopy = $false
     $r = Invoke-ApkDelivery @common -Suffix '-e2e1'
     Assert ($r.exitCode -eq 0 -and (Test-Path (Join-Path $phone "demo-1.0-$sha2_7-e2e1.apk"))) '-Suffix delivers under a new name'
     Assert ((Test-NameTaken @('demo-1.0-abcdef1') 'demo-1.0-abcdef1.apk')) 'a listing without extensions still counts as a collision'

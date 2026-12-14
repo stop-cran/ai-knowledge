@@ -4,7 +4,7 @@ description: >-
     Deliver a signed release APK from an Android repository to the owner's phone over
     USB (Windows MTP), bound to a verified-fresh commit. Use when asked to put, copy,
     send or install a build on the phone, or to see whether the phone already has the
-    APK for the latest repo version (by name and size). Handles fetch/pull, naming,
+    APK for the latest repo version (verified by read-back). Handles fetch/pull, naming,
     signature check, no-overwrite copy and the saved phone record in one command.
 user-invocable: true
 ---
@@ -49,8 +49,9 @@ report what you did differently and why.
 3. If a later refusal (3, 4, 5) comes after a build, rerun **without** `-Build`: the
    master copy for the commit is found and reused.
 4. Relay the report. Say whether the APK was built in this run or reused, name any
-   `-Suffix`, and if `status` is `already-present`, say the phone already had a file
-   of that name and size (size, not content, was compared).
+   `-Suffix`, and if `target` is `explicit`, say the APK is from that SHA, not the tip of
+   `origin/<default>`. `already-present` means the phone already had that file and its
+   read-back SHA-256 matched; nothing was copied.
 
 | Exit | Meaning | What to do |
 |---|---|---|
@@ -58,10 +59,10 @@ report what you did differently and why.
 | 1 | Unexpected error or failed build | Report the message; do not retry blindly. |
 | 2 | Checkout dirty, stale, ahead of origin, or `-Pull` on another branch | Commit/stash/checkout is the owner's call; `-Pull` only fast-forwards. Never weaken the check. |
 | 3 | No saved phone, or it matches nothing | Show the owner the candidate names from the message, ask once, rerun with `-Device '<exact name>'`; that saves the record. |
-| 4 | No MTP device, locked, wrong USB mode, storage/folder not found, or copy timed out | Follow the message: connect, unlock and choose **File transfer**; or set `device.storage`/`device.folder`. After a timeout a partial file may be on the phone: ask the owner to check it before rerunning. |
-| 5 | A different file under that name on the phone (partial copy?) or in the master folder | Tell the owner; they may delete the phone file, or you rerun with `-Suffix -2` (or similar). |
+| 4 | No MTP device, locked, wrong USB mode, storage/folder not found, copy timed out, or the copy read back different | Follow the message: connect, unlock and choose **File transfer**; or set `device.storage`/`device.folder`. After a timeout or a bad read-back, an incomplete file may be on the phone: ask the owner to check it before rerunning. |
+| 5 | A different file under that name on the phone (other size or SHA-256) or in the master folder, or an orphan provenance sidecar | Tell the owner; they may delete the phone file, or you rerun with `-Suffix -2` (or similar). |
 | 6 | Config missing or invalid, package or signing certificate mismatch | Fix the local config from the signing guide it names; never deliver a mismatched signature. |
-| 7 | No APK bound to the commit, or several different master copies | Pass `-Apk` for an APK made from this commit, or get consent and use `-Build`. |
+| 7 | No APK bound to the commit, several different master copies, or a malformed sidecar | Pass `-Apk` for an APK made from this commit, or get consent and use `-Build`; a broken sidecar is the owner's to fix. |
 | 8 | Invalid parameter combination (`-Build -Apk`, `-Pull -Commit`, non-hex `-Commit`, bad `-Suffix`) | Fix the command. |
 
 ## Local configuration
@@ -103,25 +104,30 @@ Each line names the test in `reference/Deliver-Apk.Tests.ps1` that exercises it.
   is not taken from platformBuildVersionName* (real aapt2 36 output).
 - Package must match; every signing certificate must equal `certSha256` — *different
   signing certificate / extra signer / different package is refused*.
-- Master copy: created (never overwriting) with a provenance sidecar; an identical file
-  is reused; a different one is refused; a copy made with a suffix is found later —
-  *differing master copy…, master copy… only with a suffix is found, several different
-  master copies…*.
+- Master copy: created (never overwriting the APK or an existing sidecar) with a
+  provenance sidecar; an identical file is reused; a different one is refused; a copy
+  made with a suffix is found later; a malformed sidecar is exit 7 — *differing master
+  copy…, orphan sidecar…, master copy… only with a suffix is found, several different
+  master copies…, malformed sidecar…*.
 - Config: missing file, missing repo entry or placeholder digest is exit 6 — *missing
   config…, empty repos…, placeholder certSha256…*.
 - Device: chosen by saved exact name, else by saved USB VID/PID if exactly one matches;
   never by the shell's `Type` column, because a phone may appear under a computer-like
   MTP name and be invisible to adb — *Device selection*.
-- Phone: a name present with or without `.apk` and the same size is `already-present`
-  (nothing copied); with another size it is exit 5 and left untouched — *same name and
-  size…, a different-size file…, listing without extensions…*.
+- Phone: a name present with or without `.apk` but another size is exit 5 and left
+  untouched. Otherwise the phone file (existing or just copied) is read back into a temp
+  folder and its SHA-256 must equal the master's: an existing match is
+  `already-present`, an existing mismatch exit 5, a fresh copy that differs exit 4 —
+  *a different-size file…, same file… verified by read-back, same name and size but
+  different content…, a copy whose read-back differs…, listing without extensions…*.
 
 Not covered by the tests (they replace these functions): Windows Shell COM
-(`CopyHere` flags 1028, never "yes to all"; waiting until the phone reports the full
-size for four consecutive polls), `aapt2`/`apksigner` invocation, real Gradle and
-signing an unsigned build. The COM, `aapt2` and `apksigner` paths were exercised once,
-before the review fixes, on the owner's phone (see `SL-041` in the journal); `-Build`
-and signing have not been run for real. The phone listing shows names without `.apk`.
+(`CopyHere` flags 1028, never "yes to all"; waiting for a stable full size; the
+read-back copy into `%TEMP%`), `aapt2`/`apksigner` invocation, real Gradle and signing
+an unsigned build. The COM size polling, `aapt2` and `apksigner` paths were exercised
+once, before the review fixes, on the owner's phone (see `SL-041` in the journal); the
+read-back, `-Build` and signing have not been run for real. The phone listing shows
+names without `.apk`.
 
 ## Report and feedback
 
